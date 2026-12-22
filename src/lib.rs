@@ -7,7 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 pub use oads_core::error::OadsError;
-pub use oads_core::trusttags::{TaintPolicy, TrustBitmask};
+pub use oads_core::trusttags::{
+    SignedTrustEnvelope, TaintAction, TaintDecision, TaintPolicy, TrustBitmask,
+};
+
+pub mod proxy;
 
 use oads_core::jcs::JsonValue;
 use oads_core::sha256::oci_digest;
@@ -34,10 +38,26 @@ pub struct TaintAuditEntry {
     pub detail: String,
 }
 
+/// Rule assigning a taint bitmask to reads from a table (or optional column).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaintSourceRule {
+    pub table: String,
+    pub column: Option<String>,
+    pub mask: TrustBitmask,
+}
+
+/// Policy rule pairing a [`TaintPolicy`] with an enforcement [`TaintAction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaintPolicyRule {
+    pub policy: TaintPolicy,
+    pub action: TaintAction,
+}
+
 /// Authoritative server-side session taint guard enforcing `OADS-003` TrustTags policies.
 #[derive(Debug, Clone, Default)]
 pub struct TaintSessionGuard {
     policies: Vec<TaintPolicy>,
+    policy_rules: Vec<TaintPolicyRule>,
     sessions: BTreeMap<String, TrustBitmask>,
     sources: BTreeMap<String, Vec<ReadSource>>,
     audit_log: Vec<TaintAuditEntry>,
@@ -48,10 +68,73 @@ impl TaintSessionGuard {
     pub fn new(policies: Vec<TaintPolicy>) -> Self {
         Self {
             policies,
+            policy_rules: Vec::new(),
             sessions: BTreeMap::new(),
             sources: BTreeMap::new(),
             audit_log: Vec::new(),
         }
+    }
+
+    /// Attach an action-bearing policy rule (`Block`, `DowngradeToProposal`, `Redact`, `AuditOnly`).
+    pub fn add_policy_rule(&mut self, rule: TaintPolicyRule) {
+        self.policy_rules.push(rule);
+    }
+
+    /// Evaluate action-bearing rules (falling back to blocking [`TaintPolicy`] rules) on a write.
+    pub fn evaluate_write_action(&mut self, session_id: &str, target_table: &str) -> TaintDecision {
+        let mask = self.session_taint(session_id);
+        for rule in &self.policy_rules {
+            let decision = rule.policy.evaluate_write(mask, target_table, &rule.action);
+            if !matches!(decision, TaintDecision::Allowed) {
+                let allowed = matches!(decision, TaintDecision::Redacted { .. });
+                self.audit_log.push(TaintAuditEntry {
+                    session_id: session_id.to_string(),
+                    operation: "WRITE_RULE".into(),
+                    target: target_table.to_string(),
+                    session_mask: mask,
+                    allowed,
+                    detail: format!("{decision:?}"),
+                });
+                return decision;
+            }
+        }
+        match self.check_write(session_id, target_table) {
+            Ok(()) => TaintDecision::Allowed,
+            Err(err) => TaintDecision::Blocked(err),
+        }
+    }
+
+    /// Emit an `X-Trust-Envelope` header value, HMAC-SHA256 signed when `secret` is provided.
+    pub fn signed_envelope_value(&self, session_id: &str, secret: Option<&[u8]>) -> String {
+        if let Some(key) = secret {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let sources: Vec<String> = self
+                .session_sources(session_id)
+                .iter()
+                .map(|s| s.source_ref.clone())
+                .collect();
+            let env = SignedTrustEnvelope::sign(
+                session_id,
+                self.session_taint(session_id),
+                ts,
+                sources,
+                key,
+            );
+            env.to_header_value()
+        } else {
+            self.trust_envelope_value(session_id)
+        }
+    }
+
+    /// Emit the full HTTP header line `X-Trust-Envelope: <value>`.
+    pub fn signed_envelope_header(&self, session_id: &str, secret: Option<&[u8]>) -> String {
+        format!(
+            "X-Trust-Envelope: {}",
+            self.signed_envelope_value(session_id, secret)
+        )
     }
 
     /// Create a session guard preconfigured with standard Lethal-Trifecta protection rules.
@@ -294,7 +377,10 @@ impl TaintSessionGuard {
 
     /// Emit the full HTTP header line `X-Trust-Envelope: <value>`.
     pub fn x_trust_envelope_header(&self, session_id: &str) -> String {
-        format!("X-Trust-Envelope: {}", self.trust_envelope_value(session_id))
+        format!(
+            "X-Trust-Envelope: {}",
+            self.trust_envelope_value(session_id)
+        )
     }
 
     /// Remove a session's watermark and source history (e.g., on explicit clean checkpoint reset).
@@ -320,6 +406,41 @@ impl SharedTaintGuard {
     pub fn x_trust_envelope_header(&self, session_id: &str) -> String {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.x_trust_envelope_header(session_id)
+    }
+
+    pub fn init_session(&self, session_id: &str, initial_mask: TrustBitmask) -> TrustBitmask {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.init_session(session_id, initial_mask)
+    }
+
+    pub fn record_read(
+        &self,
+        session_id: &str,
+        source_ref: &str,
+        cell_mask: TrustBitmask,
+    ) -> TrustBitmask {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.record_read(session_id, source_ref, cell_mask)
+    }
+
+    pub fn evaluate_write_action(&self, session_id: &str, target_table: &str) -> TaintDecision {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.evaluate_write_action(session_id, target_table)
+    }
+
+    pub fn signed_envelope_value(&self, session_id: &str, secret: Option<&[u8]>) -> String {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.signed_envelope_value(session_id, secret)
+    }
+
+    pub fn session_mask(&self, session_id: &str) -> TrustBitmask {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.session_taint(session_id)
+    }
+
+    pub fn source_count(&self, session_id: &str) -> usize {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.session_sources(session_id).len()
     }
 }
 
@@ -480,7 +601,10 @@ mod tests {
         let s1 = "sess_multi";
         guard.record_read(s1, "llm:draft", TrustBitmask::LLM_SYNTHETIC);
         assert_eq!(
-            guard.check_write(s1, "audit_ledger").unwrap_err().sqlstate(),
+            guard
+                .check_write(s1, "audit_ledger")
+                .unwrap_err()
+                .sqlstate(),
             "TT001"
         );
         assert!(guard.check_write(s1, "scratch").is_ok());
@@ -506,7 +630,9 @@ mod tests {
             .expect("record succeeds");
         assert_eq!(mask, TrustBitmask::UNTRUSTED_WEB.0);
         assert_eq!(
-            provider.session_taint("sess_provider").expect("read succeeds"),
+            provider
+                .session_taint("sess_provider")
+                .expect("read succeeds"),
             TrustBitmask::UNTRUSTED_WEB.0
         );
         let err = provider
