@@ -442,6 +442,35 @@ impl SharedTaintGuard {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.session_sources(session_id).len()
     }
+
+    pub fn add_policy(&self, policy: TaintPolicy) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.add_policy(policy);
+    }
+
+    pub fn policies_snapshot(&self) -> Vec<TaintPolicy> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.policies().to_vec()
+    }
+
+    pub fn check_mask_against_table(
+        &self,
+        mask: TrustBitmask,
+        target_table: &str,
+    ) -> Result<(), OadsError> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for rule in &guard.policy_rules {
+            if let TaintDecision::Blocked(err) =
+                rule.policy.evaluate_write(mask, target_table, &rule.action)
+            {
+                return Err(err);
+            }
+        }
+        for policy in guard.policies() {
+            policy.check_write(mask, target_table)?;
+        }
+        Ok(())
+    }
 }
 
 impl OadsTaintProvider for SharedTaintGuard {

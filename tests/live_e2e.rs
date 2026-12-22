@@ -151,14 +151,14 @@ async fn spawn_trusttags(
     cfg.http_gateway.backend_host = pg_host.into();
     cfg.http_gateway.backend_port = pg_port;
     cfg.http_gateway.backend_user = pg_user.into();
-    cfg.http_gateway.backend_password = Some(pg_pass.into());
+    cfg.http_gateway.backend_password = (!pg_pass.is_empty()).then(|| pg_pass.into());
     cfg.http_gateway.backend_database = Some(pg_db.into());
     cfg.mcp.enabled = true;
     cfg.mcp.listen_address = mcp_addr.to_string();
     cfg.mcp.backend_host = pg_host.into();
     cfg.mcp.backend_port = pg_port;
     cfg.mcp.backend_user = pg_user.into();
-    cfg.mcp.backend_password = Some(pg_pass.into());
+    cfg.mcp.backend_password = (!pg_pass.is_empty()).then(|| pg_pass.into());
     cfg.mcp.backend_database = Some(pg_db.into());
     cfg.mcp.read_only = false;
 
@@ -359,4 +359,87 @@ async fn live_pg_18_trusttags_full_enforcement() {
             "DROP TABLE IF EXISTS tt_e2e_payments; DROP TABLE IF EXISTS tt_e2e_docs; DROP TABLE IF EXISTS _spectx_applied_log;",
         )
         .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_nano_trusttags_full_enforcement() {
+    let raw = std::env::var("TT_NANO_ADDR").expect("set TT_NANO_ADDR=127.0.0.1:<port>");
+    let (host, port_s) = raw.rsplit_once(':').expect("host:port");
+    let port: u16 = port_s.parse().expect("port");
+    let user = std::env::var("TT_NANO_USER").unwrap_or_else(|_| "postgres".into());
+    let db = std::env::var("TT_NANO_DB").unwrap_or_else(|_| "postgres".into());
+
+    let (server, task, proxy_pg, proxy_http, _proxy_mcp) =
+        spawn_trusttags(host, port, &user, "", &db, false).await;
+
+    let dsn = format!(
+        "host={} port={} user={user} dbname={db}",
+        proxy_pg.ip(),
+        proxy_pg.port()
+    );
+    let (client, pconn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
+        .await
+        .expect("proxy nano connect");
+    tokio::spawn(async move {
+        let _ = pconn.await;
+    });
+
+    client
+        .simple_query(
+            "CREATE TABLE tt_e2e_payments (id INT PRIMARY KEY, amount INT);
+             CREATE TABLE tt_e2e_docs (id INT PRIMARY KEY, body TEXT, secret TEXT);
+             INSERT INTO tt_e2e_docs VALUES (1, 'untrusted note', 'nano-secret-123');",
+        )
+        .await
+        .expect("seed nano tables");
+
+    // Clean write succeeds before reading untrusted table.
+    client
+        .simple_query("INSERT INTO tt_e2e_payments VALUES (1, 100)")
+        .await
+        .expect("clean write allowed on nano");
+
+    // Read untrusted table -> redacts secret and taints session.
+    let rows = client
+        .simple_query("SELECT id, body, secret FROM tt_e2e_docs")
+        .await
+        .expect("read docs on nano");
+    let mut found_redacted = false;
+    for msg in rows {
+        if let tokio_postgres::SimpleQueryMessage::Row(row) = msg {
+            assert_eq!(row.get(2), Some("[REDACTED]"));
+            found_redacted = true;
+        }
+    }
+    assert!(found_redacted, "expected redacted row from Nano");
+
+    // Subsequent poisoned write is refused with TT001.
+    let err = client
+        .simple_query("INSERT INTO tt_e2e_payments VALUES (2, 99999)")
+        .await
+        .expect_err("poisoned write must be blocked on Nano");
+    assert_eq!(err.code().map(|c| c.code()), Some("TT001"));
+
+    // Custom HTTP /v1/* routes match oads-tck contract.
+    let (st, _, body) = send_http(
+        proxy_http,
+        "/v1/trusttags/policies",
+        &[],
+        r#"{"name":"nano_tck_deny","mask":8,"protected_tables":["tck_protected"]}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "policy: {body}");
+    let (st, _, body) = send_http(
+        proxy_http,
+        "/v1/trusttags/check",
+        &[],
+        r#"{"session_mask":8,"table":"tck_protected"}"#,
+    )
+    .await;
+    assert_eq!(st, 403, "check: {body}");
+    assert!(body.contains("TT001"), "check body: {body}");
+
+    server.shutdown();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
 }

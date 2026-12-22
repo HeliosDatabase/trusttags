@@ -8,9 +8,10 @@ use std::sync::Arc;
 use heliosdb_proxy::config::{NodeConfig, NodeRole, ProxyConfig};
 use heliosdb_proxy::oads::{
     extract_referenced_tables, OadsAuthLeaseHook, OadsColumnMeta, OadsFuture, OadsHttpHook,
-    OadsMcpHook, OadsMcpToolDef, OadsMcpToolResult, OadsPreQueryAction, OadsQueryHook, OadsRefusal,
-    OadsRegistry, OadsRegistryBuilder, OadsRequestContext, OadsResponseHook, OadsRowAction,
-    OadsSessionAttributes, OadsStartupAction, OadsStartupContext, OadsSyntheticResult,
+    OadsHttpRouteResponse, OadsMcpHook, OadsMcpToolDef, OadsMcpToolResult, OadsPreQueryAction,
+    OadsQueryHook, OadsRefusal, OadsRegistry, OadsRegistryBuilder, OadsRequestContext,
+    OadsResponseHook, OadsRowAction, OadsSessionAttributes, OadsStartupAction, OadsStartupContext,
+    OadsSyntheticResult,
 };
 use heliosdb_proxy::server::ProxyServer;
 use serde_json::{json, Value};
@@ -330,6 +331,128 @@ impl OadsHttpHook for TrustTagsProxyHook {
             "X-Trust-Envelope".to_string(),
             self.envelope_header_value(&ctx.session_id),
         )]
+    }
+
+    fn handle_custom_route<'a>(
+        &'a self,
+        _ctx: &'a OadsRequestContext,
+        method: &'a str,
+        path: &'a str,
+        body: &'a [u8],
+    ) -> OadsFuture<'a, Option<OadsHttpRouteResponse>> {
+        let clean = path.split('?').next().unwrap_or(path).to_string();
+        let method = method.to_string();
+        let body = body.to_vec();
+        Box::pin(async move {
+            if method == "GET" && clean == "/v1/oads/standards" {
+                return Some(OadsHttpRouteResponse::json(
+                    200,
+                    heliosdb_proxy::oads::engines::standards_catalog_json(),
+                ));
+            }
+            if method == "GET" && clean == "/v1/trusttags/policies" {
+                let items: Vec<Value> = self
+                    .guard
+                    .policies_snapshot()
+                    .into_iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "mask": p.deny_when_taint_intersects.0,
+                            "protected_tables": p.protected_tables,
+                        })
+                    })
+                    .collect();
+                return Some(OadsHttpRouteResponse::json(200, json!({"policies": items})));
+            }
+            if method == "POST" && clean == "/v1/trusttags/policies" {
+                let parsed: Value = match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some(OadsHttpRouteResponse::json(
+                            400,
+                            json!({"error": format!("invalid JSON: {e}")}),
+                        ))
+                    }
+                };
+                let Some(name) = parsed
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(OadsHttpRouteResponse::json(
+                        400,
+                        json!({"error": "policy name required"}),
+                    ));
+                };
+                let mask = parsed.get("mask").and_then(Value::as_u64).unwrap_or(0) as u16;
+                let protected_tables: Vec<String> = parsed
+                    .get("protected_tables")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.guard.add_policy(TaintPolicy {
+                    name: name.to_string(),
+                    deny_when_taint_intersects: TrustBitmask(mask),
+                    protected_tables: protected_tables.clone(),
+                });
+                return Some(OadsHttpRouteResponse::json(
+                    201,
+                    json!({
+                        "name": name,
+                        "mask": mask,
+                        "protected_tables": protected_tables,
+                    }),
+                ));
+            }
+            if method == "POST" && clean == "/v1/trusttags/check" {
+                let parsed: Value = match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some(OadsHttpRouteResponse::json(
+                            400,
+                            json!({"error": format!("invalid JSON: {e}")}),
+                        ))
+                    }
+                };
+                let session_mask = parsed
+                    .get("session_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let Some(table) = parsed.get("table").and_then(Value::as_str) else {
+                    return Some(OadsHttpRouteResponse::json(
+                        400,
+                        json!({"error": "table required"}),
+                    ));
+                };
+                return Some(
+                    match self
+                        .guard
+                        .check_mask_against_table(TrustBitmask(session_mask), table)
+                    {
+                        Ok(()) => OadsHttpRouteResponse::json(
+                            200,
+                            json!({"allowed": true, "table": table}),
+                        ),
+                        Err(err) => OadsHttpRouteResponse::json(
+                            403,
+                            json!({
+                                "allowed": false,
+                                "sqlstate": "TT001",
+                                "error": err.to_string(),
+                            }),
+                        ),
+                    },
+                );
+            }
+            None
+        })
     }
 }
 
