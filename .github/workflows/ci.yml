@@ -1,0 +1,32 @@
+name: TrustTags CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: trusttags
+      - uses: actions/checkout@v4
+        with:
+          repository: HeliosDatabase/open-agent-data-standards
+          path: open-agent-data-standards
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - working-directory: trusttags
+        run: cargo fmt --all -- --check
+      - working-directory: trusttags
+        run: cargo clippy --all-targets -- -D warnings
+      - working-directory: trusttags
+        run: cargo test
+      - working-directory: trusttags
+        run: cargo run --bin trusttags-proxy -- --demo

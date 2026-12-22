@@ -1,0 +1,19 @@
+[package]
+name = "trusttags"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["HeliosDB Research & Engineering <support@heliosdb.com>"]
+repository = "https://github.com/HeliosDatabase/trusttags"
+homepage = "https://heliosdb.com"
+description = "OADS-003 TrustTags: storage-kernel cell provenance, taint join-semilattice, X-Trust-Envelope, and Lethal-Trifecta guard."
+keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "database"]
+categories = ["database", "network-programming", "command-line-utilities"]
+
+[[bin]]
+name = "trusttags-proxy"
+path = "src/main.rs"
+
+[dependencies]
+oads-core = { path = "../open-agent-data-standards/crates/oads-core" }
