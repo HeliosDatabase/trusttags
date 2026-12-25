@@ -242,6 +242,13 @@ impl OadsQueryHook for TrustTagsProxyHook {
                             );
                         }
                     }
+                    _ => {
+                        let env_val = self.envelope_header_value(&ctx.session_id);
+                        return OadsPreQueryAction::Refuse(
+                            OadsRefusal::new("TT001", "unsupported TrustTags decision", 403)
+                                .with_header("X-Trust-Envelope", env_val),
+                        );
+                    }
                 }
             }
             OadsPreQueryAction::Forward
@@ -494,6 +501,12 @@ impl OadsMcpHook for TrustTagsProxyHook {
                         self.envelope_header_value(&ctx.session_id),
                     ))
                 }
+                _ => Err(
+                    OadsRefusal::new("TT001", "unsupported TrustTags decision", 403).with_header(
+                        "X-Trust-Envelope",
+                        self.envelope_header_value(&ctx.session_id),
+                    ),
+                ),
             }
         })
     }
