@@ -105,7 +105,14 @@ impl TaintSessionGuard {
     }
 
     /// Emit an `X-Trust-Envelope` header value, HMAC-SHA256 signed when `secret` is provided.
-    pub fn signed_envelope_value(&self, session_id: &str, secret: Option<&[u8]>) -> String {
+    ///
+    /// Returns an error if `session_id` or any recorded source contains forbidden delimiter
+    /// characters (`|`, `;`, `,`, `\r`, `\n`) when signing.
+    pub fn try_signed_envelope_value(
+        &self,
+        session_id: &str,
+        secret: Option<&[u8]>,
+    ) -> Result<String, OadsError> {
         if let Some(key) = secret {
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -116,17 +123,23 @@ impl TaintSessionGuard {
                 .iter()
                 .map(|s| s.source_ref.clone())
                 .collect();
-            let env = SignedTrustEnvelope::sign(
+            let env = SignedTrustEnvelope::try_sign(
                 session_id,
                 self.session_taint(session_id),
                 ts,
                 sources,
                 key,
-            );
-            env.to_header_value()
+            )?;
+            Ok(env.to_header_value())
         } else {
-            self.trust_envelope_value(session_id)
+            Ok(self.trust_envelope_value(session_id))
         }
+    }
+
+    /// Emit an `X-Trust-Envelope` header value, HMAC-SHA256 signed when `secret` is provided.
+    pub fn signed_envelope_value(&self, session_id: &str, secret: Option<&[u8]>) -> String {
+        self.try_signed_envelope_value(session_id, secret)
+            .expect("trust envelope session_id and sources must not contain delimiters")
     }
 
     /// Emit the full HTTP header line `X-Trust-Envelope: <value>`.

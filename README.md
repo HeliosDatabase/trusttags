@@ -7,7 +7,7 @@
 
 - **Repository:** `https://github.com/HeliosDatabase/trusttags`
 - **Maintainer:** HeliosDB Research & Engineering (`HeliosDatabase`, `support@heliosdb.com`)
-- **Safety & Stack:** `#![forbid(unsafe_code)]`, built on `oads-core` (`v0.1.0`), `heliosdb-proxy` (`3.4.0`, `oads` seams), `spectx` (`v0.1.0`), and `tokio`.
+- **Safety & Stack:** `#![forbid(unsafe_code)]`, built on `oads-core` (`0.2`), `heliosdb-proxy` (`3.5`, `oads` seams), `spectx` (`v0.1.0`), and `tokio`.
 
 ## Why TrustTags?
 
