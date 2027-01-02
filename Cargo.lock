@@ -649,9 +649,9 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heliosdb-proxy"
-version = "3.6.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d092242d9c0c2449601303a5d4b85d6a080a91d8414474e52c9c56bcf856ce9"
+checksum = "9cf403b3e5e8df2ff60ae9e988509f8706dd480c51cbf80ea7b8896b22e068fd"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -1161,11 +1161,6 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
 ]
-
-[[package]]
-name = "oads-core"
-version = "0.1.0"
-source = "git+https://github.com/HeliosDatabase/open-agent-data-standards.git?tag=v0.1.0#4fb852811302f9709fcd7e18655d5941a0089582"
 
 [[package]]
 name = "oads-core"
@@ -1809,11 +1804,11 @@ dependencies = [
 
 [[package]]
 name = "spectx"
-version = "0.1.0"
-source = "git+https://github.com/HeliosDatabase/spectx.git?tag=v0.1.0#2b14a49a804f7a04692a6a47ea8638bf45261510"
+version = "0.2.0"
+source = "git+https://github.com/HeliosDatabase/spectx.git?tag=v0.2.0#cc9b9adcc4cc926d4518d79a6f974c480215d07f"
 dependencies = [
  "heliosdb-proxy",
- "oads-core 0.1.0",
+ "oads-core",
  "reqwest",
  "serde_json",
  "tokio",
@@ -2217,7 +2212,7 @@ name = "trusttags"
 version = "0.1.0"
 dependencies = [
  "heliosdb-proxy",
- "oads-core 0.2.0",
+ "oads-core",
  "serde_json",
  "spectx",
  "tokio",

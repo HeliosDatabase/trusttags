@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 oads-core = "0.2"
 heliosdb-proxy = { version = "4.2", default-features = false, features = ["oads", "pool-modes", "query-cache"] }
-spectx = { git = "https://github.com/HeliosDatabase/spectx.git", tag = "v0.1.0" }
+spectx = { git = "https://github.com/HeliosDatabase/spectx.git", tag = "v0.2.0" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 
